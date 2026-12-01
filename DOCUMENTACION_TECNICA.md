@@ -1,383 +1,422 @@
 # Documentación Técnica del Proyecto: Salud Mendoza (CRA)
-## Guía de Arquitectura, Diseño de UI/UX y Justificación del Código para Desarrolladores
 
-Este documento proporciona un análisis exhaustivo y de bajo nivel sobre el diseño técnico, la arquitectura de datos, el sistema de estilización y las decisiones de ingeniería detrás de la aplicación **Salud Mendoza**. Está redactado específicamente para técnicos, arquitectos de software y desarrolladores experimentado.
+## Arquitectura, datos y decisiones de diseño
+
+Este documento explica cómo está armada la aplicación **Salud Mendoza**: de dónde salen los datos, cómo se procesan, cómo se muestran y por qué se tomó cada decisión. Está pensado para quien necesite entender, revisar o mantener el código.
 
 ---
 
-## 1. Arquitectura de Sistemas y Flujo de Datos
+## 1. Arquitectura general
 
-La aplicación está diseñada bajo el patrón de **Ejecución Reactiva Unidireccional** que provee Streamlit. El backend y el frontend se ejecutan en el mismo hilo de proceso, re-ejecutando secuencialmente el archivo `app.py` ante cualquier cambio de estado en la UI (interacciones con filtros, sliders o pestañas).
+El proyecto está dividido en **dos etapas independientes**:
 
-### Diagrama del Ciclo de Vida y Flujo de Información
+1. **Preparación de datos (una sola vez):** el notebook `notebooks/preparar_datos.ipynb` lee los datos originales, los limpia, calcula superficies y coberturas, y guarda los resultados en `data/`.
+2. **Visualización (cada vez que alguien abre la app):** `app.py` lee los archivos ya procesados de `data/` y los muestra con Streamlit, Plotly y Folium.
 
-El siguiente diagrama detalla cómo fluyen los datos espaciales y tabulares desde las APIs públicas de la Nación hasta el DOM del cliente, incluyendo las dos capas de caché intermedia:
+```text
+data/raw/  →  notebooks/preparar_datos.ipynb  →  data/*.csv, data/*.geojson  →  app.py
+```
+
+**¿Por qué separar en dos etapas?**
+
+- **La app queda simple.** Todo el trabajo pesado (geometría, proyecciones, coberturas) vive en el notebook, donde cada paso está explicado. La app solo filtra tablas y dibuja.
+- **La app no depende de internet.** No llama a ninguna API al arrancar: si una fuente oficial está caída, la app sigue funcionando.
+- **Docker no necesita Jupyter.** Los datos procesados están commiteados en el repositorio, así que la imagen de Docker solo necesita leerlos.
+
+### Flujo de una visita a la app
+
+Streamlit vuelve a ejecutar `app.py` completo cada vez que el usuario interactúa con un filtro, un botón o una pestaña. Los datos se leen del disco una sola vez y después quedan en memoria:
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Usuario
-    participant UI as Streamlit Frontend (React)
-    participant App as app.py (Controlador)
-    participant Cache as @st.cache_data (RAM Cache)
-    participant Loader as data_loader.py (Disk Cache)
-    participant API as APIs Públicas (REFES / Georef)
+    participant UI as Navegador (Streamlit)
+    participant App as app.py
+    participant Cache as @st.cache_data
+    participant Disco as data/ (archivos procesados)
 
-    Usuario->>UI: Entra a la App / Cambia Filtros
-    UI->>App: Lanza Re-ejecución del Script
-    App->>Cache: Invoca get_cached_data()
-    alt Datos en RAM (Caché Hit)
-        Cache-->>App: Retorna GeoDataFrame y DataFrame
-    else Datos no en RAM (Caché Miss)
-        Cache->>Loader: Llama a load_departments() / load_health_centers()
-        alt Archivos GeoJSON/CSV existen en /data (Disk Hit)
-            Loader-->>Cache: Carga archivos locales desde Disco
-        else Archivos no existen (Disk Miss)
-            Loader->>API: Solicitud GET (HTTPS con SSL Bypass)
-            API-->>Loader: Retorna JSON/CSV Crudo
-            Loader->>Loader: Limpieza de datos (Pandas vectorizado)
-            Loader->>Loader: Escribe archivos locales en /data
-            Loader-->>Cache: Retorna Estructura Sanitizada
-        end
-        Cache-->>App: Retorna y Almacena en Memoria Cache
+    Usuario->>UI: Abre la app o cambia un filtro
+    UI->>App: Streamlit re-ejecuta el script
+    App->>Cache: cargar_datos()
+    alt Primera ejecución
+        Cache->>Disco: Lee los 3 archivos de data/
+        Disco-->>Cache: DataFrames y GeoDataFrame
     end
-    App->>App: Aplica filtros interactivos a nivel de fila (Pandas)
-    App->>App: Instancia objetos de visualización (Folium / Plotly)
-    App->>UI: Serializa HTML/JS (iframe de Folium y JSON de Plotly)
-    UI->>Usuario: Renderiza pantalla en el navegador
+    Cache-->>App: Datos en memoria
+    App->>App: Filtra filas según los filtros elegidos
+    App->>App: Arma el mapa (Folium) y los gráficos (Plotly)
+    App->>UI: Envía los componentes al navegador
+    UI->>Usuario: Muestra la página
 ```
 
 ---
 
-## 2. Ingesta y Persistencia (`src/data_loader.py`)
+## 2. Datos
 
-Este módulo se encarga del aislamiento de los datos externos y de proveer resiliencia ante inestabilidades de red o bloqueos de certificados.
+### 2.1 Datos originales (`data/raw/`)
 
-### 2.1 Bypass de Seguridad de Red (SSL Context)
-```python
-import ssl
-import urllib3
+| Archivo | Fuente | Contenido |
+| --- | --- | --- |
+| `refes_mendoza.csv` | REFES, Ministerio de Salud | Establecimientos de salud de Mendoza (el padrón nacional, ya filtrado por provincia) |
+| `departamentos_georef.geojson` | API GeoRef, Datos Argentina | Límites de departamentos. **Trae todo el país** (529 departamentos), aunque la URL pide Mendoza |
+| `poblacion_censo_2022.csv` | Censo 2022, INDEC | Población de los 18 departamentos, cargada a mano desde los resultados definitivos de Mendoza |
 
-ssl._create_default_https_context = ssl._create_unverified_context
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-```
-- **Justificación:** Las APIs gubernamentales en Argentina suelen utilizar certificados emitidos por autoridades que no siempre están actualizadas en los repositorios de certificados locales de sistemas operativos del cliente (o contenedores Docker slim). Para evitar excepciones `SSLCertVerificationError` que inutilicen la app, se crea un contexto no verificado global.
-- **Riesgo y Mitigación:** En entornos de producción críticos esto expondría al sistema a ataques *Man-in-the-Middle (MitM)*. Sin embargo, para una app de visualización de datos públicos abiertos (REFES y Georef), este riesgo es aceptable en pos de garantizar alta disponibilidad operativa.
+### 2.2 Datos procesados (`data/`): lo único que lee la app
 
-### 2.2 Patrón de Repositorio Local con Caching Híbrido
-- **`load_departments()` (GeoJSON):** Descarga el contorno cartográfico de los departamentos de Mendoza. Convierte el JSON a un objeto `GeoDataFrame` de GeoPandas y define explícitamente el sistema de referencia de coordenadas (**CRS**) en `EPSG:4326` (WGS 84), estándar indispensable para que Leaflet/Folium sitúe las capas vectoriales en su lugar exacto de la Tierra.
-- **`load_health_centers()` (CSV):** Consume el registro nacional REFES. El CSV original pesa aproximadamente 30MB y contiene información de todo el país. El módulo descarga este archivo por única vez, realiza un filtro vectorizado para obtener únicamente los registros de la provincia de Mendoza, limpia las columnas numéricas de coordenadas y las persiste localmente reduciendo el archivo final a apenas **~100KB**.
+| Archivo | Una fila por… | Columnas |
+| --- | --- | --- |
+| `establecimientos.csv` | Establecimiento (2.385) | `establecimiento_nombre`, `departamento`, `gestion`, `origen_financiamiento`, `tipologia_nombre`, `domicilio`, `latitud`, `longitud` |
+| `departamentos.geojson` | Departamento de Mendoza (18) | `departamento`, `geometry` |
+| `resumen_departamentos.csv` | Departamento de Mendoza (18) | `departamento`, `establecimientos`, `publicos`, `poblacion`, `tasa_10k`, `area_km2`, `km2_por_establecimiento`, `cobertura_5km` |
 
-### 2.3 Wrangling de Datos con Pandas Vectorizado
-```python
-df_mendoza["longitud"] = pd.to_numeric(df_mendoza["longitud"], errors="coerce")
-df_mendoza["latitud"] = pd.to_numeric(df_mendoza["latitud"], errors="coerce")
-df_mendoza = df_mendoza.dropna(subset=["longitud", "latitud"])
-```
-- **Coerción de Errores (`errors="coerce"`):** Si alguna fila contiene strings vacíos o caracteres inválidos en latitud/longitud, Pandas los transforma en `NaN` en lugar de lanzar una excepción.
-- **Filtro Espacial Estricto (`dropna`):** Elimina cualquier registro sin coordenadas. Folium requiere obligatoriamente una tupla `[lat, lon]` numérica por cada marcador, por lo que esto asegura un renderizado libre de fallas de tipo `ValueError`.
+La columna `departamento` tiene el mismo formato en los tres archivos (por ejemplo `"Luján de Cuyo"`). Eso permite cruzarlos sin transformaciones en la app.
 
 ---
 
-## 3. Sistema de Diseño e Identidad Visual (CSS & Config)
+## 3. Preparación de datos (`notebooks/preparar_datos.ipynb`)
 
-El proyecto implementa una identidad visual basada en el diseño minimalista de tema oscuro (*dark-mode*) con acentos de color índigo y naranja. Esto se logra combinando la configuración de Streamlit con inyección de CSS avanzada directamente en el DOM.
+El notebook tiene cinco secciones. Cada una empieza con una celda de texto que explica qué hace y por qué.
 
-### Paleta de Colores
+### 3.1 Descarga
 
-| Rol | Color | Hex |
-|---|---|---|
-| Fondo principal | Negro profundo | `#0c0c0e` |
-| Fondo sidebar | Negro azulado | `#111114` |
-| Acento primario | Índigo | `#6366f1` |
-| Acento secundario | Índigo claro | `#818cf8` |
-| Acento de datos | Naranja | `#f97316` |
-| Texto principal | Blanco frío | `#f4f4f5` |
-| Texto secundario | Gris medio | `#a1a1aa` |
-| Bordes | Gris oscuro | `#27272a` |
+Solo descarga un archivo si no existe en `data/raw/`. Así el notebook se puede volver a correr sin bajar todo de nuevo.
 
-### 3.1 Inyección de CSS Avanzada (`app.py`)
-
-Todos los estilos se inyectan mediante `st.markdown(..., unsafe_allow_html=True)`. Este bloque centraliza toda la identidad visual de la aplicación.
-
-```html
-<style>
-    /* Fondo global de la app */
-    .stApp { background-color: #0c0c0e; }
-
-    /* Header nativo de Streamlit - fondo unificado con el resto */
-    header[data-testid="stHeader"] {
-        background-color: #0c0c0e !important;
-        border-bottom: 1px solid #222228 !important;
-    }
-
-    /* Sidebar */
-    section[data-testid="stSidebar"] {
-        background-color: #111114 !important;
-        border-right: 1px solid #222228 !important;
-    }
-
-    /* Métricas KPI - alta especificidad para superar los estilos de Streamlit */
-    .stApp div[data-testid="stMetricValue"],
-    .stApp div[data-testid="stMetricValue"] * {
-        font-size: 1.8rem !important;
-        font-weight: 800 !important;
-        color: #f97316 !important;   /* naranja para destacar el dato */
-    }
-
-    /* Contenedor de ancho máximo centrado */
-    .block-container {
-        max-width: 1200px !important;
-        margin-left: auto !important;
-        margin-right: auto !important;
-        padding-left: 2rem !important;
-        padding-right: 2rem !important;
-    }
-</style>
+```python
+ruta_refes = f"{CARPETA_RAW}/refes_mendoza.csv"
+if not os.path.exists(ruta_refes):
+    refes = pd.read_csv(URL_REFES, low_memory=False)
+    refes = refes[refes["provincia_nombre"].str.lower() == "mendoza"]
+    refes.to_csv(ruta_refes, index=False)
 ```
 
-#### Decisiones de diseño relevantes
+El CSV nacional de REFES es grande; al filtrar por Mendoza queda en unos 570 KB.
 
-**Header unificado:** El header nativo de Streamlit (barra superior con botón Deploy) utiliza por defecto un color teal que rompe con el fondo oscuro de la aplicación. Al sobreescribir `background-color` con `#0c0c0e` y agregar un borde inferior sutil (`#222228`), el header se funde visualmente con el contenido sin desaparecer por completo. El botón `>>` de la sidebar mantiene su propio estilo y sigue siendo accesible.
+### 3.2 Limpieza de establecimientos
 
-**Alta especificidad en métricas:** Streamlit inyecta sus propias reglas CSS después del bloque de estilos del usuario, lo que provoca que reglas con la misma especificidad sean sobreescritas. Para forzar el color naranja en los valores de `st.metric`, se utiliza el prefijo `.stApp` (agrega una clase extra al selector) junto con un selector comodín `*` para cubrir elementos hijos. Esto eleva la especificidad por encima de las reglas internas de Streamlit.
+**Coordenadas.** Se convierten a número y se descartan los registros sin ubicación, porque Folium necesita latitud y longitud numéricas para cada punto:
 
-**Contenedor de 1200px:** Con `layout="wide"`, Streamlit extiende el contenido al ancho completo del viewport. En monitores grandes, esto genera separaciones excesivas entre columnas. La regla `max-width: 1200px` sobre `.block-container` limita y centra el contenido en todos los breakpoints sin necesitar columnas de relleno artificiales.
+```python
+establecimientos["latitud"] = pd.to_numeric(establecimientos["latitud"], errors="coerce")
+establecimientos["longitud"] = pd.to_numeric(establecimientos["longitud"], errors="coerce")
+establecimientos = establecimientos.dropna(subset=["latitud", "longitud"])
+```
 
-**Título de la hero section como `<div>`:** El elemento `<h1>` de HTML está sujeto a las reglas de Streamlit (`font-size !important`) que no pueden ser sobreescritas ni siquiera con inline styles. Para lograr el tamaño de fuente deseado (`4.5rem`) con gradiente CSS, el título se implementa como un `<div>` estilado manualmente, evitando la colisión de especificidad.
+`errors="coerce"` convierte los valores inválidos en `NaN` en lugar de cortar la ejecución con un error.
+
+**Nombres de departamento.** REFES los trae en mayúsculas y a veces con espacios de más (`"LA PAZ "`), mientras que el Censo y GeoRef usan `"La Paz"`. Sin esta corrección, La Paz aparecía con cero establecimientos en el gráfico per cápita:
+
+```python
+establecimientos["departamento"] = establecimientos["departamento_nombre"].str.strip().str.title()
+establecimientos["departamento"] = establecimientos["departamento"].replace(
+    {"Luján De Cuyo": "Luján de Cuyo"}
+)
+```
+
+**Gestión pública o privada.** REFES tiene 12 orígenes de financiamiento. Se agrupan en dos categorías: los estatales cuentan como gestión pública y todo lo demás (privado, obras sociales, mutuales, mixta, otros) como privada.
+
+```python
+SECTORES_PUBLICOS = [
+    "Provincial",
+    "Municipal",
+    "FFAA/Seguridad",
+    "Servicio Penitenciario Provincial",
+    "Servicio Penitenciario Federal",
+    "Universitario público",
+]
+
+establecimientos["gestion"] = "Privada"
+es_publico = establecimientos["origen_financiamiento"].isin(SECTORES_PUBLICOS)
+establecimientos.loc[es_publico, "gestion"] = "Pública"
+```
+
+### 3.3 Departamentos
+
+Se filtran los 18 departamentos de Mendoza. La columna `provincia` de GeoRef contiene un diccionario (por ejemplo `{"id": "50", "nombre": "Mendoza"}`), por eso se extrae el nombre con `apply`:
+
+```python
+departamentos["provincia_nombre"] = departamentos["provincia"].apply(lambda p: p["nombre"])
+departamentos = departamentos[departamentos["provincia_nombre"] == "Mendoza"]
+```
+
+### 3.4 Resumen por departamento
+
+**Conteos y tasa por habitante.** Se cuentan establecimientos (totales y públicos) por departamento, se cruza con la población y se calcula la tasa cada 10.000 habitantes.
+
+**Superficie.** Las coordenadas están en grados, y con grados no se pueden medir km². Por eso se pasa a una **proyección en metros**: UTM zona 19 Sur (`EPSG:32719`), la que corresponde a Mendoza.
+
+```python
+departamentos_en_metros = departamentos.to_crs("EPSG:32719")
+departamentos_en_metros["area_km2"] = departamentos_en_metros.area / 1_000_000
+```
+
+**Cobertura a 5 km.** Mide qué porcentaje de cada departamento queda a menos de 5 km de algún establecimiento:
+
+```python
+circulos = puntos.buffer(5000)  # 5 km = 5000 metros
+zona_cubierta = circulos.union_all()
+
+area_cubierta_km2 = departamentos_en_metros.intersection(zona_cubierta).area / 1_000_000
+departamentos_en_metros["cobertura_5km"] = area_cubierta_km2 / departamentos_en_metros["area_km2"] * 100
+```
+
+1. `buffer(5000)` dibuja un círculo de 5 km alrededor de cada establecimiento.
+2. `union_all()` junta todos los círculos en una sola figura, para no contar dos veces las zonas donde se superponen.
+3. `intersection` recorta esa figura con cada departamento, y se compara su área con la del departamento.
+
+### 3.5 Cifras para las conclusiones
+
+Las últimas celdas imprimen todas las cifras que cita la app: participación del Gran Mendoza en territorio, población y establecimientos; cobertura provincial; porcentajes de gestión; los dos orígenes de financiamiento principales; y los rankings por tasa y por superficie.
+
+**Estas cifras están escritas a mano en `app.py`.** Si se vuelve a correr el notebook y cambian, hay que actualizarlas ahí (ver sección 8).
 
 ---
 
-## 4. Visualización Estadística (`src/charts.py`)
+## 4. Sistema visual (`.streamlit/config.toml`)
 
-El módulo `charts.py` implementa cuatro visualizaciones con **Plotly Express** y **Plotly Graph Objects**. Todas comparten el diccionario `_LAYOUT_BASE` que garantiza fondos transparentes, tipografía gris y márgenes compactos homogéneos.
+Toda la identidad visual se define en el tema de Streamlit. **No hay CSS, HTML ni JavaScript dentro del código Python.** Así el código es más fácil de leer y no se rompe cuando Streamlit cambia su estructura interna entre versiones.
 
-```python
-_LAYOUT_BASE = dict(
-    paper_bgcolor="rgba(0,0,0,0)",
-    plot_bgcolor="rgba(0,0,0,0)",
-    font=dict(color="#a1a1aa", family="sans-serif"),
-    margin=dict(l=10, r=10, t=30, b=10),
-)
-```
+### Paleta
 
-### 4.1 Barras con Gradiente por Departamento (`build_centers_by_dept_chart`)
+| Rol | Hex | Dónde se define |
+| --- | --- | --- |
+| Fondo principal | `#0c0c0e` | `backgroundColor` |
+| Fondo de la barra lateral | `#111114` | `[theme.sidebar] backgroundColor` |
+| Fondo de controles | `#18181b` | `secondaryBackgroundColor` |
+| Texto | `#e4e4e7` | `textColor` |
+| Bordes | `#27272a` | `borderColor` |
+| Acento (botones, pestañas, slider) | `#6366f1` | `primaryColor` |
+| **Gestión pública** | `#6366f1` (índigo) | `src/sectors.py` y `violetTextColor` |
+| **Gestión privada** | `#f59e0b` (ámbar) | `src/sectors.py` y `orangeTextColor` |
+| Cobertura territorial | `#2dd4bf` (verde agua) | `greenTextColor` |
 
-Muestra el volumen bruto de efectores por unidad administrativa usando una escala de color continua que mapea la cantidad al eje cromático.
+### Colores con significado fijo
 
-```python
-fig = px.bar(
-    counts,
-    y="Departamento", x="Cantidad", orientation="h",
-    color="Cantidad",
-    color_continuous_scale=["#4f46e5", "#818cf8", "#f97316"],
-)
-fig.update_layout(coloraxis_showscale=False, ...)
-```
-
-- **Gradiente cromático:** Al asignar `color="Cantidad"` con la escala `["#4f46e5", "#818cf8", "#f97316"]`, los departamentos con mayor concentración de centros muestran barras en naranja intenso, mientras que los de menor concentración aparecen en índigo oscuro. Esto agrega una dimensión visual adicional al gráfico sin aumentar su complejidad.
-- **`coloraxis_showscale=False`:** Oculta la barra de color lateral (colorbar) para no saturar el layout. La información ya se lee en el eje X.
-- **Orientación horizontal:** Los nombres de departamentos de Mendoza son extensos (ej. *Luján de Cuyo*). La orientación `"h"` evita rotar etiquetas y mantiene la lectura fluida de arriba hacia abajo.
-
-### 4.2 Donut Público vs. Privado (`build_sector_donut_chart`)
-
-Clasifica todos los establecimientos en dos categorías (Pública / Privada) a partir del conjunto `_PUBLIC_SECTORS` y los visualiza como gráfico de dona.
-
-- **`hole=0.58`:** Un hueco amplio desplaza el área hacia los arcos exteriores, facilitando la comparación perceptual. Los gráficos de torta sin hueco son propensos a distorsiones ópticas.
-- **`textinfo="percent+label"` / `textposition="inside"`:** Las etiquetas se renderizan directamente sobre cada porción, eliminando la necesidad de mirar hacia una leyenda separada.
-- **Paleta bicolor controlada `["#6366f1", "#f59e0b"]`:** Índigo para lo privado, ámbar para lo público. Dos colores bien diferenciados en valor de luminancia, accesibles para la mayoría de las formas de daltonismo.
-
-### 4.3 Treemap de Financiamiento (`build_financing_breakdown_chart`)
-
-Reemplaza el anterior gráfico de barras por un treemap jerárquico que muestra cada origen de financiamiento como un rectángulo cuya área es proporcional a su cantidad.
+Índigo siempre significa **pública** y ámbar siempre significa **privada**, en el mapa, en los gráficos y en los textos. Los colores están en un solo lugar:
 
 ```python
-fig = px.treemap(
-    counts,
-    path=[px.Constant("Financiamiento"), "Sector"],
-    values="Cantidad",
-    color="Cantidad",
-    color_continuous_scale=["#1e1b2e", "#4f46e5", "#818cf8"],
-)
-fig.update_traces(
-    marker_line_color="#0c0c0e",
-    marker_line_width=2,
-)
+# src/sectors.py
+COLORES_GESTION = {
+    "Pública": "#6366f1",
+    "Privada": "#f59e0b",
+}
 ```
 
-- **`px.Constant("Financiamiento")`:** Agrega un nodo raíz invisible que permite a Plotly construir la jerarquía de dos niveles correctamente, aun cuando solo existe una dimensión categórica real (el Sector).
-- **Bordes oscuros (`marker_line_color="#0c0c0e"`):** Un borde del color del fondo de la app crea separación visual limpia entre celdas sin agregar ruido gráfico.
-- **Ventaja sobre el bar chart:** Con 13 categorías de financiamiento, un gráfico de barras horizontales generaba mucho espacio vacío. El treemap compacta la información y permite percibir de un vistazo cuáles categorías son marginales (celdas pequeñas) versus dominantes (celdas grandes).
+Para los textos de la app se usa la sintaxis de colores de Streamlit (`:violet[...]`, `:orange[...]`, `:green[...]`). Esos colores se ajustan en `config.toml` para que coincidan con los del mapa:
 
-### 4.4 Lollipop per Cápita (`build_centers_per_capita_chart`)
-
-Sustituye el anterior gráfico de barras por un *lollipop chart* construido manualmente con `plotly.graph_objects`.
-
-```python
-# Stems: líneas horizontales desde 0 hasta el valor
-for _, row in df_rate.iterrows():
-    fig.add_shape(type="line", x0=0, x1=row["Centros por 10k Hab"],
-                  y0=row["Departamento"], y1=row["Departamento"],
-                  line=dict(color="#4f46e5", width=2))
-
-# Dots: scatter con color interpolado por valor
-fig.add_trace(go.Scatter(
-    x=df_rate["Centros por 10k Hab"],
-    y=df_rate["Departamento"],
-    mode="markers",
-    marker=dict(color=dot_colors, size=12),
-))
+```toml
+violetTextColor = "#6366f1"
+orangeTextColor = "#f59e0b"
+greenTextColor = "#2dd4bf"
 ```
-
-- **Interpolación de color en los puntos:** La normalización `(valor - min) / (max - min)` mapea cada tasa al rango `[0, 1]`, y luego se interpola linealmente entre `rgb(99, 102, 241)` (índigo) y `rgb(249, 115, 22)` (naranja). El departamento con la mayor tasa siempre muestra el punto más naranja.
-- **`add_shape` vs `go.Bar` para los stems:** `add_shape` dibuja formas vectoriales nativas del lienzo (no trazas), lo que evita el overhead de serialización JSON de una traza completa de barras y produce líneas más delgadas y precisas.
-- **Justificación analítica:** La tasa normalizada por habitante corrige el sesgo demográfico. Capital tiene 650+ centros pero una tasa media debido a su alta densidad poblacional; La Paz tiene pocos centros en términos absolutos pero la tasa más alta por habitante por su bajísima densidad y extensión geográfica.
 
 ---
 
-## 5. Ingeniería de la Visualización Geográfica (`src/map_builder.py`)
+## 5. Gráficos (`src/charts.py`)
 
-La capa cartográfica utiliza Folium, inyectando capas geoespaciales y comportamientos dinámicos mediante JavaScript.
-
-### 5.1 Estilización de Polígonos de Límites Departamentales (GeoJSON)
-La API de Georef entrega las geometrías de los departamentos como polígonos de coordenadas (anillo exterior). Se cargan y estilizan dinámicamente:
+Los cuatro gráficos usan **Plotly Express**. Todos pasan por `aplicar_estilo()`, que pone fondo transparente, texto gris, la leyenda arriba y el formato de números en español:
 
 ```python
-if not gdf_deps.empty:
-    folium.GeoJson(
-        gdf_deps,
-        style_function=lambda x: {
-            "fillColor": "#6366f1",
-            "color": "#818cf8",
-            "weight": 1.5,
-            "fillOpacity": 0.08,
-        },
-        highlight_function=lambda x: {"fillOpacity": 0.25, "weight": 2.5},
-        tooltip=folium.GeoJsonTooltip(fields=["nombre"], aliases=["Departamento:"]),
-    ).add_to(m)
+def aplicar_estilo(fig, alto):
+    fig.update_layout(
+        height=alto,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font_color="#a1a1aa",
+        separators=",.",
+        margin=dict(l=10, r=10, t=50, b=10),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02),
+    )
+    return fig
 ```
-- **Guard `if not gdf_deps.empty`:** Cuando el usuario filtra por departamentos en el sidebar, `gdf_deps` se filtra con boolean indexing. Si el nombre del departamento en `df_centers` no coincide exactamente con el campo `"nombre"` del GeoDataFrame de Georef, el resultado es un GeoDataFrame vacío. Folium's `GeoJsonTooltip` valida los campos contra las propiedades del primer feature del GeoJSON; con cero features, lanza `AssertionError`. El guard evita añadir la capa cuando no hay geometrías que renderizar.
-- **`highlight_function`:** Modifica dinámicamente las propiedades del polígono al pasar el mouse por encima (*hover*). Eleva la opacidad de relleno a `0.25` y el grosor a `2.5`, proveyendo retroalimentación visual al usuario en tiempo real.
-- **`GeoJsonTooltip`:** Vincula metadatos del GeoJSON directamente a un cartel emergente rápido en el mapa.
 
-### 5.2 Rendimiento de Marcadores Masivos: Marker Clustering
+`separators=",."` hace que Plotly muestre coma decimal y punto de miles (`22,1%`, `1.500`).
+
+| Función | Gráfico | Decisiones |
+| --- | --- | --- |
+| `grafico_por_departamento` | Barras horizontales apiladas por gestión | Horizontales porque los nombres de departamento son largos. `categoryorder="total ascending"` deja el más grande arriba |
+| `grafico_gestion` | Dona pública vs. privada | Etiquetas afuera de la dona, que se leen mejor sobre el fondo oscuro que encima del ámbar |
+| `grafico_financiamiento` | Barras por origen de financiamiento, coloreadas por gestión | Sin leyenda porque la columna es angosta. Los colores se explican en el subtítulo |
+| `grafico_tasa` | Establecimientos cada 10.000 habitantes | Línea punteada en el promedio provincial (12,0) como referencia |
+
+En `app.py`, cada gráfico tiene un **título que dice la conclusión** (por ejemplo, *"Capital concentra el 28,7% de los establecimientos de la provincia"*) y debajo un subtítulo que dice qué muestra el gráfico. La barra de herramientas de Plotly está oculta (`PLOTLY_CONFIG`) porque en una presentación distrae.
+
+---
+
+## 6. Mapa (`src/map_builder.py`)
+
+Todo el mapa se arma en una función, `crear_mapa()`.
+
+### 6.1 Mapa base
+
 ```python
-marker_cluster = MarkerCluster(
-    options={
-        "showCoverageOnHover": False,
-        "spiderfyOnMaxZoom": True
-    }
-).add_to(m)
+mapa = folium.Map(location=[-34.6, -68.5], zoom_start=7, tiles="Esri.WorldGrayCanvas")
 ```
-- **¿Por qué?** Si dibujáramos 400+ marcadores en Leaflet directamente, el navegador tendría que instanciar más de 400 nodos HTML `<path>` (o imágenes), lo que causaría caídas en la tasa de frames (FPS) al hacer paneos u operaciones de zoom.
-- **Funcionamiento:** `MarkerCluster` gestiona los marcadores agrupándolos en "clústeres parentales". El parámetro `spiderfyOnMaxZoom=True` asegura que si varios centros de salud comparten exactamente la misma coordenada geográfica (ej. consultorios contiguos o registros duplicados), al hacer el máximo zoom se desplieguen radialmente como patas de araña, permitiendo hacer clic sobre cada uno de forma individual.
 
-### 5.3 Popups Personalizados con HTML Embebido
-Para romper con la estética básica de los popups de Leaflet, se inyecta una estructura HTML estilizada mediante estilos en línea (*inline CSS*):
+Se usa el mapa gris claro de Esri por dos razones:
+
+- **Es gratis y no pide clave.** Los mapas oscuros gratuitos que usa Folium (Carto, Stadia, Jawg, MapTiler) ahora exigen una clave de API. Sin ella muestran una marca de agua.
+- **La leyenda de `folium.Choropleth` se lee bien.** Esa leyenda tiene texto negro, que sobre un mapa oscuro resultaba ilegible.
+
+### 6.2 Departamentos coloreados (mapa coroplético)
+
+El usuario elige con qué métrica colorear: **superficie por establecimiento** (por defecto) o **establecimientos cada 10.000 habitantes**. Los valores vienen de `resumen_departamentos.csv`.
 
 ```python
-popup_html = f"""
-<div style="font-family: sans-serif; font-size: 12px; line-height: 1.6; padding: 6px; min-width: 200px;">
-    <b style="color: #6366f1; font-size: 13px;">{name}</b><br><br>
-    <b>Tipo:</b> {row['tipologia_nombre']}<br>
-    <b>Sector:</b> {sector}<br>
-    <b>Dirección:</b> {row['domicilio']}
-</div>
-"""
+if colorear_por and len(resumen) >= 2:
+    coropletico = folium.Choropleth(
+        geo_data=departamentos,
+        data=resumen,
+        columns=["departamento", colorear_por],
+        key_on="feature.properties.departamento",
+        bins=5,
+        fill_color="YlGnBu",
+        fill_opacity=0.6,
+        line_color="white",
+    ).add_to(mapa)
 ```
-El uso de una tipografía limpia y colores alineados con el resto del dashboard asegura coherencia en la interfaz.
 
-### 5.4 Simulación Geofísica de Accesibilidad (Buffers de Influencia)
+- `key_on` le dice a Folium qué propiedad del GeoJSON cruzar con la columna `departamento` de la tabla.
+- `bins=5` divide el rango de valores en cinco tramos iguales, y cada tramo tiene un color. Un color más intenso indica un valor más alto.
+- Con menos de dos departamentos visibles no hay nada que comparar, así que se dibujan solo los contornos.
+
+### 6.3 Establecimientos
+
+Cada establecimiento es un `CircleMarker` con el color de su gestión y un popup con nombre, tipo, gestión y dirección. Los puntos se agrupan con `MarkerCluster`: con 2.385 establecimientos, dibujarlos todos sueltos haría el mapa ilegible y lento. Al acercarse, los grupos se separan en puntos individuales.
+
+### 6.4 Radio de cobertura
+
+Si el usuario mueve el control "Radio de cobertura", se dibuja un círculo semitransparente de ese radio alrededor de cada establecimiento:
+
 ```python
-if buffer_radius_km > 0.0:
+if radio_km > 0:
     folium.Circle(
-        location=[lat, lon],
-        radius=float(buffer_radius_km) * 1000,
-        color="#6366f1",
-        weight=1,
-        fill=True,
-        fill_color="#6366f1",
-        fill_opacity=0.05,
-    ).add_to(m)
+        location=[fila["latitud"], fila["longitud"]],
+        radius=radio_km * 1000,
+        ...
+    ).add_to(mapa)
 ```
-- **El Algoritmo:** Para cada efector, si el radio provisto por el slider de Streamlit es mayor a cero, se traza un círculo perfecto en la proyección geográfica. El radio ingresado en kilómetros se multiplica por 1000 ya que la API de Leaflet requiere el radio en metros métricos sobre el elipsoide terrestre.
-- **Utilidad Práctica:** Permite identificar a simple vista solapamientos de cobertura en áreas urbanas (sobreoferta de efectores) frente a amplios espacios geográficos sin cobertura en distritos rurales de la periferia (desiertos sanitarios).
+
+Folium mide el radio en metros, por eso se multiplica por 1000. Las zonas que quedan sin círculos son las que están lejos de cualquier establecimiento.
 
 ---
 
-## 6. Orquestación Reactiva y UI (`app.py`)
+## 7. La app (`app.py`)
 
-`app.py` integra todos los módulos y controla el flujo lógico.
+### 7.1 Carga de datos
 
-### 6.1 Caching de Datos en Memoria Ram (`@st.cache_data`)
 ```python
 @st.cache_data
-def get_cached_data():
-    gdf_deps = load_departments()
-    df_centers = load_health_centers()
-    return gdf_deps, df_centers
+def cargar_datos():
+    return cargar_establecimientos(), cargar_departamentos(), cargar_resumen()
 ```
-- **Mecanismo:** El decorador `@st.cache_data` intercepta las llamadas a `get_cached_data()`. La primera vez que el script corre, la función se ejecuta y los objetos resultantes (el DataFrame de Pandas y el GeoDataFrame de GeoPandas) se serializan y guardan en la memoria RAM del proceso de Streamlit. 
-- **Efecto:** En ejecuciones subsecuentes, Streamlit evita el acceso a disco y retorna directamente las referencias a los objetos en memoria. Esto reduce el tiempo de arranque de la UI de segundos a milisegundos.
 
-### 6.2 Filtrado Cruzado y Renderizado Condicional
-El sidebar de navegación y los filtros operan de manera reactiva instantánea:
+`@st.cache_data` guarda el resultado en memoria la primera vez. Como Streamlit re-ejecuta el script con cada interacción, sin caché leería los archivos del disco en cada clic.
+
+Si faltan los archivos procesados, la app muestra un mensaje que indica ejecutar el notebook, en lugar de un error técnico.
+
+### 7.2 Secciones
+
+| Sección | Contenido |
+| --- | --- |
+| **Inicio** | Tres tarjetas con los hallazgos principales (`st.container(border=True)`), y botones a las fuentes de datos (`st.link_button`, que abren en otra pestaña) |
+| **Mapa e Interactividad** | Filtros en la barra lateral, tres cifras que cambian con los filtros (`st.metric`), selector de métrica para colorear (`st.segmented_control`), el mapa y la tabla de establecimientos |
+| **Estadísticas y Conclusiones** | Pestaña de gráficos, con títulos que dicen la conclusión, y pestaña de diagnóstico y propuestas de políticas públicas |
+
+### 7.3 Filtros
+
+Los tres filtros funcionan igual: **sin selección se muestra todo**. Se aplican uno detrás de otro:
 
 ```python
-# Lógica de filtrado en cascada
-df_filtered = df_centers.copy()
-if selected_depts:
-    df_filtered = df_filtered[df_filtered["departamento_nombre"].isin(selected_depts)]
-if selected_sectors:
-    df_filtered = df_filtered[df_filtered["origen_financiamiento"].isin(selected_sectors)]
-if selected_tipologies:
-    df_filtered = df_filtered[df_filtered["tipologia_nombre"].isin(selected_tipologies)]
+filtrados = establecimientos
+deptos_visibles = departamentos
+resumen_visible = resumen
+
+if deptos_elegidos:
+    filtrados = filtrados[filtrados["departamento"].isin(deptos_elegidos)]
+    deptos_visibles = deptos_visibles[deptos_visibles["departamento"].isin(deptos_elegidos)]
+    resumen_visible = resumen_visible[resumen_visible["departamento"].isin(deptos_elegidos)]
+if gestiones_elegidas:
+    filtrados = filtrados[filtrados["gestion"].isin(gestiones_elegidas)]
+if tipos_elegidos:
+    filtrados = filtrados[filtrados["tipologia_nombre"].isin(tipos_elegidos)]
 ```
-Dado que las variables de filtrado (`selected_depts`, etc.) cambian de valor cuando el usuario interactúa en la pantalla, Streamlit vuelve a ejecutar todo el código. El script genera un nuevo DataFrame filtrado a partir del original completo (que sigue inalterado en caché) y reconstruye el mapa y los componentes visuales basándose exclusivamente en este subconjunto de datos.
+
+El filtro de departamento también recorta los polígonos y el resumen, para que el mapa muestre solo los departamentos elegidos.
+
+### 7.4 Formato de números
+
+`src/formatting.py` tiene dos funciones para escribir números como en español: `fmt(22.14)` devuelve `"22,1"` y `fmt_int(2385)` devuelve `"2.385"`.
 
 ---
 
-## 7. Infraestructura, Dockerización y Flujo de Desarrollo
+## 8. Mantenimiento: cómo actualizar los datos
 
-El proyecto está diseñado bajo conceptos modernos de contenerización y desarrollo ágil.
+Solo hace falta si cambian las fuentes (por ejemplo, una versión nueva del padrón REFES):
 
-### 7.1 Dockerfile Analizado Paso a Paso
+1. Borrar el archivo correspondiente de `data/raw/` para que el notebook lo vuelva a descargar. Si cambió la URL de REFES, actualizar `URL_REFES` en el notebook.
+2. Ejecutar todas las celdas de `notebooks/preparar_datos.ipynb`. Hace falta `ipykernel` (`pip install ipykernel`).
+3. Revisar la sección *"Cifras para las conclusiones"*. Si cambiaron, actualizar los textos de `app.py`: las tarjetas de Inicio, los títulos de los gráficos y el diagnóstico.
+4. Commitear los archivos nuevos de `data/`.
+
+---
+
+## 9. Limitaciones conocidas
+
+- **"Establecimiento" no es lo mismo que "centro de atención".** El padrón REFES incluye laboratorios, residencias para personas mayores, ópticas y centros de diagnóstico. Las tasas cuentan todos.
+- **La cobertura usa distancia en línea recta.** Los 5 km no consideran rutas, montañas ni tiempos de viaje, así que la accesibilidad real en zonas rurales probablemente es menor.
+- **Las conclusiones son texto fijo.** No se actualizan solas si cambian los datos (ver sección 8).
+- **El coloreo de departamentos no responde a los filtros de gestión o tipo.** Se calcula con todos los establecimientos; solo el filtro de departamento cambia qué se muestra.
+- **Clasificación pública/privada.** Obras sociales, mutuales, gestión mixta y "Otros" cuentan como privados. Es una decisión de análisis que afecta los porcentajes de gestión.
+- **Radio de cobertura en el mapa.** Se dibuja un círculo por establecimiento. Con todos los establecimientos visibles y un radio grande, el mapa tarda un poco más en cargar.
+
+---
+
+## 10. Docker
+
+### 10.1 Dockerfile
+
 ```dockerfile
-# 1. Utiliza una imagen liviana oficial de Python con Debian minimalista
 FROM python:3.12-slim
 
-# 2. Define el directorio de trabajo dentro del contenedor
 WORKDIR /app
 
-# 3. Instala librerías nativas del sistema operativo necesarias para compilar paquetes de Python
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# 4. Copia el manifesto de dependencias y las instala en una capa aislada
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# 5. Copia el resto del código del proyecto
 COPY . .
 
-# 6. Expone el puerto estándar de Streamlit
 EXPOSE 8501
 
-# 7. Monitorea que el servidor esté respondiendo de forma correcta
 HEALTHCHECK CMD curl --fail http://localhost:8501/_stcore/health
 
-# 8. Comando ejecutor por defecto en red local
 ENTRYPOINT ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]
 ```
 
-#### Detalles de Optimización del Dockerfile:
-1. **Minimización de Capas de Construcción:** El uso de `--no-install-recommends` y la limpieza inmediata de las listas de descarga de apt (`rm -rf /var/lib/apt/lists/*`) evitan que archivos temporales de instalación de paquetes queden atrapados en las capas del contenedor, manteniendo la imagen liviana.
-2. **Uso de la Caché de Capas (Layers):** Copiar e instalar el archivo `requirements.txt` en los pasos 4 y 5 antes de copiar el resto del código fuente del proyecto (`COPY . .`) es fundamental. Esto asegura que si el programador modifica una línea de código en Python, el Docker Engine no tendrá que reinstalar todos los paquetes pesados (como pandas, geopandas y plotly), ya que la capa de dependencias se reutiliza directamente de la caché local de Docker.
-3. **Validación de Salud Operativa (HEALTHCHECK):** El contenedor evalúa de manera periódica si el puerto de Streamlit está en línea consultando el servicio web interno. Si el servidor se cuelga por falta de memoria RAM u otra excepción, el estado del contenedor cambiará automáticamente a `unhealthy` permitiendo al orquestador reiniciarlo automáticamente.
+- **`requirements.txt` se copia antes que el resto del código.** Si solo cambia el código, Docker reutiliza la capa con las dependencias ya instaladas y no vuelve a instalar pandas, geopandas, etc.
+- **`HEALTHCHECK`** consulta periódicamente si Streamlit responde. Si deja de responder, el contenedor pasa a estado `unhealthy`.
 
-### 7.2 docker-compose.yml
+### 10.2 `.dockerignore`
+
+```text
+venv/
+.git/
+__pycache__/
+*.pyc
+notebooks/
+data/raw/
+*.pdf
+```
+
+Evita copiar a la imagen lo que la app no usa. Sin este archivo, `COPY . .` copiaba también el entorno virtual local (cientos de MB). La imagen **no incluye el notebook ni los datos crudos**: solo `app.py`, `src/`, `.streamlit/` y los datos procesados de `data/`.
+
+### 10.3 `docker-compose.yml`
+
 ```yaml
 version: '3.8'
 
@@ -391,5 +430,19 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
 ```
-- **Montaje de Volumen (`.:/app`):** Al sincronizar el directorio de trabajo del host con el del contenedor, habilitamos el **desarrollo en caliente**. Cada cambio que hagas en los archivos `.py` se sincroniza automáticamente con el sistema de archivos del contenedor. Como el servidor de Streamlit tiene activado su detector de cambios interno, la aplicación web del navegador notificará los cambios al instante sin requerir reconstrucciones manuales de la imagen de Docker.
-- **`PYTHONUNBUFFERED=1`:** Configura el comportamiento de Python dentro del contenedor para que los flujos de impresión estándar (`stdout` y `stderr`) se transmitan inmediatamente sin acumularse en el buffer de salida, permitiendo diagnosticar excepciones instantáneamente con un comando `docker logs`.
+
+- **`volumes: .:/app`** monta la carpeta del proyecto dentro del contenedor, así los cambios en el código se ven sin reconstruir la imagen. Streamlit detecta cambios en `app.py`, pero los cambios en `src/`, en `data/` o en `config.toml` necesitan reiniciar el contenedor (`docker-compose restart`), porque los módulos importados y los datos en caché quedan en memoria.
+- **`PYTHONUNBUFFERED=1`** hace que los mensajes y errores de Python aparezcan al instante en `docker logs`.
+- **`--build`** (en `docker-compose up --build`) solo hace falta la primera vez o cuando cambian el `Dockerfile` o `requirements.txt`.
+
+### 10.4 Dependencias (`requirements.txt`)
+
+| Paquete | Para qué se usa |
+| --- | --- |
+| `streamlit` | Interfaz web |
+| `streamlit-folium` | Mostrar el mapa de Folium dentro de Streamlit |
+| `folium` | Mapa interactivo |
+| `plotly` | Gráficos |
+| `pandas` | Tablas |
+| `geopandas`, `shapely` | Leer el GeoJSON de departamentos y, en el notebook, calcular superficies y coberturas |
+| `requests`, `openpyxl` | Actualmente sin uso: quedaron de una versión anterior |
