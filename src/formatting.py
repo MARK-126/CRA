@@ -1,18 +1,11 @@
-"""Formato de números como se escriben en español (coma decimal, punto de miles)."""
+"""Formato de números como se escriben en español."""
 
 
-def fmt(value, decimals=1):
-    """12.34 -> "12,3"."""
-    return f"{value:.{decimals}f}".replace(".", ",")
+def fmt(numero):
+    """Un decimal con coma: 22.14 -> "22,1"."""
+    return f"{numero:.1f}".replace(".", ",")
 
 
-def fmt_int(value):
-    """2385 -> "2.385"."""
-    return f"{round(value):,}".replace(",", ".")
-
-
-def enumerar(items):
-    """["a", "b", "c"] -> "a, b y c"."""
-    if len(items) == 1:
-        return items[0]
-    return ", ".join(items[:-1]) + " y " + items[-1]
+def fmt_int(numero):
+    """Entero con punto de miles: 2385 -> "2.385"."""
+    return f"{round(numero):,}".replace(",", ".")

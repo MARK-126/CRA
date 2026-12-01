@@ -7,6 +7,12 @@ textColor = "#e4e4e7"
 borderColor = "#27272a"
 font = "sans serif"
 
+# Colores de los textos :violet[...], :orange[...] y :green[...] de app.py.
+# Violeta y naranja son los mismos que "Pública" y "Privada" en mapa y gráficos.
+violetTextColor = "#6366f1"
+orangeTextColor = "#f59e0b"
+greenTextColor = "#2dd4bf"
+
 [theme.sidebar]
 backgroundColor = "#111114"
 secondaryBackgroundColor = "#1c1c21"

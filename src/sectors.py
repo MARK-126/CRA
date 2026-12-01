@@ -1,23 +1,7 @@
-"""Clasificación pública/privada de los establecimientos y sus colores.
+"""Colores de cada tipo de gestión. Los usan el mapa y los gráficos, así
+"Pública" y "Privada" se ven igual en toda la app."""
 
-Fuente única para el mapa, los gráficos y el diagnóstico, así los tres
-usan la misma regla y el mismo color para cada tipo de gestión.
-"""
-
-PUBLIC_SECTORS = {
-    "Provincial", "Municipal", "FFAA/Seguridad",
-    "Servicio Penitenciario Provincial", "Servicio Penitenciario Federal",
-    "Universitario público",
+COLORES_GESTION = {
+    "Pública": "#6366f1",  # índigo
+    "Privada": "#f59e0b",  # ámbar
 }
-
-PUBLIC = "Pública"
-PRIVATE = "Privada"
-GESTIONES = [PUBLIC, PRIVATE]
-
-SECTOR_COLORS = {PUBLIC: "#6366f1", PRIVATE: "#f59e0b"}
-SECTOR_TEXT_COLORS = {PUBLIC: "#ffffff", PRIVATE: "#18181b"}
-
-
-def gestion(origen_financiamiento):
-    """Devuelve "Pública" o "Privada" según el origen de financiamiento REFES."""
-    return PUBLIC if origen_financiamiento in PUBLIC_SECTORS else PRIVATE

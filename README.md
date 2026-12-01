@@ -20,20 +20,21 @@ A continuación se detalla cómo el proyecto implementa cada uno de los requerim
 3. **Mapa Interactivo:**
    - Implementado en la sección **"Mapa e Interactividad"** usando **Folium**. Permite:
      - Filtrar dinámicamente por uno o más departamentos.
-     - Filtrar por sector (Público vs. Privado/Otros).
+     - Filtrar por gestión (pública o privada).
      - Filtrar por tipología del establecimiento.
      - **Área de influencia (Buffer):** Deslizador dinámico que permite proyectar un radio de cobertura (de 0 a 10 km) alrededor de cada centro para evaluar la accesibilidad y los desiertos de cobertura.
+     - **Colorear departamentos** (mapa coroplético) por superficie por establecimiento o por establecimientos cada 10.000 habitantes.
      - Agrupamiento (*Marker Clustering*) para facilitar la navegación visual cuando hay alta densidad de efectores.
 
 4. **Gráficos de cantidad y análisis por departamento:**
-   - Implementado en la sección **"Estadísticas y Conclusiones"** usando **Plotly**:
-     - *Cantidad absoluta:* Gráfico de barras horizontales con gradiente de color (indigo → naranja) según la cantidad de centros por departamento.
-     - *Distribución por sector:* Gráfico de dona interactivo con el porcentaje de establecimientos públicos frente a los privados.
-     - *Desglose por financiamiento:* Treemap que muestra la proporción de cada origen de financiamiento de forma jerárquica y visual.
-     - *Tasa de cobertura per cápita:* Lollipop chart que calcula la cantidad de **Centros de Salud por cada 10.000 habitantes** cruzando los datos del Censo 2022, con puntos coloreados por valor.
+   - Implementado en la sección **"Estadísticas y Conclusiones"** usando **Plotly Express**. Cada gráfico tiene un título que resume su conclusión:
+     - *Cantidad absoluta:* barras horizontales por departamento, separadas en gestión pública y privada.
+     - *Distribución por gestión:* gráfico de dona con el porcentaje de establecimientos públicos y privados.
+     - *Desglose por financiamiento:* barras horizontales por origen de financiamiento.
+     - *Tasa per cápita:* establecimientos cada 10.000 habitantes (Censo 2022), con una línea en el promedio provincial.
 
 5. **Conclusiones y Recomendaciones:**
-   - La aplicación presenta un diagnóstico detallado sobre la concentración de recursos en el Gran Mendoza, los desiertos sanitarios en áreas rurales (Lavalle, Malargüe, San Carlos) y propone tres políticas públicas basadas en los resultados (Redistribución/CAPS móviles, Optimización de transporte sanitario y Telemedicina rural).
+   - La aplicación presenta un diagnóstico sobre la concentración de recursos en el Gran Mendoza, los desiertos de cobertura en áreas rurales (Malargüe, La Paz, Santa Rosa y San Carlos) y el peso del sector privado, y propone tres políticas públicas basadas en los resultados (unidades sanitarias móviles, optimización del transporte sanitario y telemedicina rural). Todas las cifras se calculan en el notebook `notebooks/preparar_datos.ipynb`.
 
 ---
 
@@ -45,23 +46,44 @@ La arquitectura del proyecto está organizada de manera modular para garantizar 
 CRA/
 │
 ├── .streamlit/
-│   └── config.toml         # Configuración visual y del tema oscuro de Streamlit.
+│   └── config.toml         # Tema oscuro y colores de la app.
 │
-├── data/                   # Carpeta para almacenamiento local de los datasets cacheables.
-│   ├── mendoza_departments.geojson
-│   └── mendoza_health_centers.csv
+├── notebooks/
+│   └── preparar_datos.ipynb  # Descarga, limpia y resume los datos (se corre una vez).
 │
-├── src/                    # Módulos con la lógica de negocio.
-│   ├── charts.py           # Construcción de gráficos Plotly.
-│   ├── data_loader.py      # Conexión con APIs, descargas de CSV/GeoJSON, y datos del Censo.
-│   └── map_builder.py      # Lógica de renderizado del mapa de Folium.
+├── data/
+│   ├── raw/                  # Datos originales, tal como vienen de las fuentes.
+│   │   ├── refes_mendoza.csv
+│   │   ├── departamentos_georef.geojson
+│   │   └── poblacion_censo_2022.csv
+│   ├── establecimientos.csv        # Generados por el notebook: es lo único
+│   ├── departamentos.geojson       # que lee la app (y Docker).
+│   └── resumen_departamentos.csv
 │
-├── app.py                  # Punto de entrada principal de Streamlit (interfaz y navegación).
-├── Dockerfile              # Configuración de Docker para contenerización.
-├── docker-compose.yml      # Configuración de Docker Compose para despliegue simplificado.
-├── parcial.pdf             # Archivo original con las directrices del proyecto.
-└── requirements.txt        # Dependencias de Python necesarias.
+├── src/
+│   ├── charts.py           # Gráficos con Plotly Express.
+│   ├── data_loader.py      # Lee los datos procesados de data/.
+│   ├── formatting.py       # Números con coma decimal y punto de miles.
+│   ├── map_builder.py      # Mapa de Folium.
+│   └── sectors.py          # Colores de gestión pública y privada.
+│
+├── app.py                  # Punto de entrada de Streamlit (interfaz y navegación).
+├── Dockerfile              # Imagen de Docker de la app.
+├── .dockerignore           # Lo que Docker no copia (venv, notebooks, datos crudos).
+├── docker-compose.yml      # Levanta la app con un solo comando.
+├── parcial.pdf             # Consigna del proyecto.
+└── requirements.txt        # Dependencias de Python.
 ```
+
+### ¿Cómo fluyen los datos?
+
+```text
+data/raw/  →  notebooks/preparar_datos.ipynb  →  data/*.csv, data/*.geojson  →  app.py
+```
+
+El notebook hace todo el trabajo pesado (limpieza, superficies, cobertura a 5 km) y guarda
+los resultados en `data/`. La app solo lee esos archivos y los muestra. Por eso **Docker no
+necesita Jupyter**: los datos procesados ya están en el repositorio.
 
 ---
 
@@ -107,6 +129,15 @@ Se requiere Python 3.10 o superior instalado en el sistema.
    streamlit run app.py
    ```
 5. La aplicación se abrirá automáticamente en tu navegador predeterminado (por defecto en `http://localhost:8501`).
+
+### Volver a preparar los datos (opcional)
+
+Solo hace falta si cambian los datos de origen. Con el entorno virtual activado:
+
+1. Instalá el soporte para notebooks: `pip install ipykernel`
+2. Abrí `notebooks/preparar_datos.ipynb` (en VS Code o Jupyter) y ejecutá todas las celdas.
+3. Si cambiaron las cifras de la sección *"Cifras para las conclusiones"*, actualizalas en `app.py`.
+4. Commiteá los archivos nuevos de `data/` para que Docker use la versión actualizada.
 
 ---
 

@@ -1,0 +1,9 @@
+# Lo que Docker no necesita copiar a la imagen.
+# La app solo usa app.py, src/, .streamlit/ y los datos procesados de data/.
+venv/
+.git/
+__pycache__/
+*.pyc
+notebooks/
+data/raw/
+*.pdf
