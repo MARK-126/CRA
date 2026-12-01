@@ -56,7 +56,7 @@ CRA/
 │   │   ├── refes_mendoza.csv
 │   │   ├── departamentos_georef.geojson
 │   │   └── poblacion_censo_2022.csv
-│   ├── establecimientos.csv        # Generados por el notebook: es lo único
+│   ├── establecimientos.csv
 │   ├── departamentos.geojson       # que lee la app (y Docker).
 │   └── resumen_departamentos.csv
 │
