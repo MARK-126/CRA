@@ -1,9 +1,7 @@
 # 🏥 Estudio de Centros de Salud en la Provincia de Mendoza
 ## Proyecto Integrador - materia: *Comunicación de Resultados Analíticos*
 
-Este proyecto consiste en una aplicación web interactiva desarrollada con **Streamlit**, **GeoPandas** y **Folium** para el análisis geoespacial y estadístico de los efectores de salud en la provincia de Mendoza, Argentina. 
-
-El desarrollo se enfoca en resolver el **Tema 2: "Centros de Salud de Mendoza"** según las directrices establecidas en el documento de consignas `parcial.pdf`.
+Este proyecto consiste en una aplicación web interactiva desarrollada con **Streamlit**, **GeoPandas** y **Folium** para el análisis geoespacial y estadístico de los efectores de salud en la provincia de Mendoza, Argentina.
 
 ---
 

@@ -2,98 +2,136 @@ import plotly.express as px
 import plotly.graph_objects as go
 import pandas as pd
 
+from src.formatting import fmt
+from src.sectors import GESTIONES, SECTOR_COLORS, SECTOR_TEXT_COLORS, gestion
+
+# Misma tipografía que el resto de la app (Streamlit usa Source Sans).
+_FONT = '"Source Sans", "Source Sans Pro", sans-serif'
+_NEUTRAL = "#818cf8"
+_GRID = "#27272a"
+
 _LAYOUT_BASE = dict(
     paper_bgcolor="rgba(0,0,0,0)",
     plot_bgcolor="rgba(0,0,0,0)",
-    font=dict(color="#a1a1aa", family="sans-serif"),
+    font=dict(color="#a1a1aa", family=_FONT, size=13),
+    hoverlabel=dict(font_family=_FONT),
     margin=dict(l=10, r=10, t=30, b=10),
+    separators=",.",  # coma decimal y punto de miles
 )
 
-_PUBLIC_SECTORS = {
-    "Provincial", "Municipal", "FFAA/Seguridad",
-    "Servicio Penitenciario Provincial", "Servicio Penitenciario Federal",
-    "Universitario público",
-}
+# Sin la barra de herramientas de Plotly: en una presentación distrae.
+PLOTLY_CONFIG = {"displayModeBar": False}
+
+
+def _with_gestion(df_centers):
+    df = df_centers.copy()
+    df["Gestión"] = df["origen_financiamiento"].apply(gestion)
+    return df
 
 
 def build_centers_by_dept_chart(df_centers):
-    counts = df_centers["departamento_nombre"].value_counts().reset_index()
-    counts.columns = ["Departamento", "Cantidad"]
-    counts = counts.sort_values(by="Cantidad", ascending=True)
+    df = _with_gestion(df_centers)
+    counts = (
+        df.groupby(["departamento_nombre", "Gestión"]).size()
+        .rename("Cantidad").reset_index()
+        .rename(columns={"departamento_nombre": "Departamento"})
+    )
+    totals = counts.groupby("Departamento")["Cantidad"].sum().sort_values(ascending=False)
+    # En barras horizontales, el primero de category_orders queda arriba.
+    order = totals.index.tolist()
 
     fig = px.bar(
         counts,
         y="Departamento",
         x="Cantidad",
+        color="Gestión",
         orientation="h",
-        color="Cantidad",
-        color_continuous_scale=["#4f46e5", "#818cf8", "#f97316"],
+        color_discrete_map=SECTOR_COLORS,
+        category_orders={"Departamento": order, "Gestión": GESTIONES},
     )
     fig.update_layout(
         **_LAYOUT_BASE,
         height=520,
-        coloraxis_showscale=False,
-        xaxis=dict(showgrid=True, gridcolor="#27272a", color="#71717a"),
-        yaxis=dict(showgrid=False, color="#a1a1aa"),
+        barmode="stack",
+        legend=dict(orientation="h", title=None, x=0, y=1.06),
+        xaxis=dict(
+            showgrid=True, gridcolor=_GRID, color="#71717a", title="Establecimientos",
+            range=[0, totals.iloc[0] * 1.3],  # lugar para la nota de la primera barra
+        ),
+        yaxis=dict(showgrid=False, color="#a1a1aa", title=None),
+    )
+    fig.update_traces(
+        hovertemplate="<b>%{y}</b><br>%{fullData.name}: %{x}<extra></extra>",
+    )
+
+    # Nota sobre la barra más larga: qué parte del total representa.
+    top_pct = totals.iloc[0] / totals.sum() * 100
+    fig.add_annotation(
+        x=totals.iloc[0], y=order[0], text=f"<b>{fmt(top_pct)}%</b> del total",
+        showarrow=False, xanchor="left", xshift=8, font=dict(color="#e4e4e7"),
     )
     return fig
 
 
 def build_sector_donut_chart(df_centers):
-    df = df_centers.copy()
-    df["Gestión"] = df["origen_financiamiento"].apply(
-        lambda s: "Pública" if s in _PUBLIC_SECTORS else "Privada"
-    )
-    counts = df["Gestión"].value_counts().reset_index()
+    df = _with_gestion(df_centers)
+    counts = df["Gestión"].value_counts().reindex(GESTIONES).reset_index()
     counts.columns = ["Gestión", "Cantidad"]
 
-    fig = px.pie(
-        counts,
-        names="Gestión",
-        values="Cantidad",
+    fig = go.Figure(go.Pie(
+        labels=counts["Gestión"],
+        values=counts["Cantidad"],
         hole=0.58,
-        color_discrete_sequence=["#6366f1", "#f59e0b"],
-    )
-    fig.update_layout(
-        **_LAYOUT_BASE,
-        height=400,
-        legend=dict(
-            orientation="h",
-            font=dict(size=13, color="#a1a1aa"),
-            x=0.5,
-            y=-0.08,
-            xanchor="center",
+        sort=False,
+        marker=dict(
+            colors=[SECTOR_COLORS[g] for g in counts["Gestión"]],
+            line=dict(color="#0c0c0e", width=2),
         ),
-    )
-    fig.update_traces(
         textinfo="percent+label",
         textposition="inside",
-        textfont=dict(size=14, color="#f4f4f5"),
-    )
+        textfont=dict(size=14, color=[SECTOR_TEXT_COLORS[g] for g in counts["Gestión"]]),
+        hovertemplate="<b>%{label}</b><br>%{value} establecimientos<extra></extra>",
+    ))
+    fig.update_layout(**_LAYOUT_BASE, height=400, showlegend=False)
     return fig
 
 
 def build_financing_breakdown_chart(df_centers):
-    counts = df_centers["origen_financiamiento"].value_counts().reset_index()
-    counts.columns = ["Sector", "Cantidad"]
+    df = _with_gestion(df_centers)
+    counts = (
+        df.groupby(["origen_financiamiento", "Gestión"]).size()
+        .rename("Cantidad").reset_index()
+        .rename(columns={"origen_financiamiento": "Origen"})
+        .sort_values("Cantidad", ascending=True)
+    )
 
-    fig = px.treemap(
+    fig = px.bar(
         counts,
-        path=[px.Constant("Financiamiento"), "Sector"],
-        values="Cantidad",
-        color="Cantidad",
-        color_continuous_scale=["#1e1b2e", "#4f46e5", "#818cf8"],
+        y="Origen",
+        x="Cantidad",
+        color="Gestión",
+        orientation="h",
+        text="Cantidad",
+        color_discrete_map=SECTOR_COLORS,
+        category_orders={"Gestión": GESTIONES},
     )
     fig.update_layout(
         **_LAYOUT_BASE,
-        height=400,
-        coloraxis_showscale=False,
+        height=520,
+        legend=dict(orientation="h", title=None, x=0, y=1.06),
+        # Margen a la derecha para que entre la etiqueta de la barra más larga.
+        xaxis=dict(
+            showgrid=True, gridcolor=_GRID, color="#71717a", title="Establecimientos",
+            range=[0, counts["Cantidad"].max() * 1.18], separatethousands=True,
+        ),
+        yaxis=dict(showgrid=False, color="#a1a1aa", title=None, categoryorder="total ascending"),
     )
     fig.update_traces(
-        textfont=dict(color="#f4f4f5", size=13),
-        marker_line_color="#0c0c0e",
-        marker_line_width=2,
-        hovertemplate="<b>%{label}</b><br>Cantidad: %{value}<extra></extra>",
+        texttemplate="%{x:,}",
+        textposition="outside",
+        textfont=dict(color="#a1a1aa"),
+        cliponaxis=False,
+        hovertemplate="<b>%{y}</b><br>%{x} establecimientos<extra></extra>",
     )
     return fig
 
@@ -105,9 +143,9 @@ def build_centers_per_capita_chart(df_centers, population_data):
     for dept, pop in population_data.items():
         count = counts.get(dept.upper(), 0)
         rate = (count / pop) * 10000
-        data.append({"Departamento": dept, "Centros por 10k Hab": round(rate, 2)})
+        data.append({"Departamento": dept, "Tasa": round(rate, 2)})
 
-    df_rate = pd.DataFrame(data).sort_values(by="Centros por 10k Hab", ascending=True)
+    df_rate = pd.DataFrame(data).sort_values(by="Tasa", ascending=True)
 
     fig = go.Figure()
 
@@ -115,30 +153,18 @@ def build_centers_per_capita_chart(df_centers, population_data):
         fig.add_shape(
             type="line",
             x0=0,
-            x1=row["Centros por 10k Hab"],
+            x1=row["Tasa"],
             y0=row["Departamento"],
             y1=row["Departamento"],
-            line=dict(color="#4f46e5", width=2),
+            line=dict(color="#3f3f63", width=2),
         )
 
-    min_val = df_rate["Centros por 10k Hab"].min()
-    max_val = df_rate["Centros por 10k Hab"].max()
-    norm = (df_rate["Centros por 10k Hab"] - min_val) / (max_val - min_val + 1e-9)
-    dot_colors = [
-        f"rgb({int(99 + (249 - 99) * n)}, {int(102 + (115 - 102) * n)}, {int(241 + (22 - 241) * n)})"
-        for n in norm
-    ]
-
     fig.add_trace(go.Scatter(
-        x=df_rate["Centros por 10k Hab"],
+        x=df_rate["Tasa"],
         y=df_rate["Departamento"],
         mode="markers",
-        marker=dict(
-            color=dot_colors,
-            size=12,
-            line=dict(color="rgba(255,255,255,0.15)", width=1),
-        ),
-        hovertemplate="%{y}: <b>%{x:.2f}</b> centros por 10k hab<extra></extra>",
+        marker=dict(color=_NEUTRAL, size=11, line=dict(color="#0c0c0e", width=1)),
+        hovertemplate="<b>%{y}</b>: %{x:.1f} establecimientos cada 10.000 hab.<extra></extra>",
     ))
 
     fig.update_layout(
@@ -146,13 +172,22 @@ def build_centers_per_capita_chart(df_centers, population_data):
         height=520,
         xaxis=dict(
             showgrid=True,
-            gridcolor="#27272a",
+            gridcolor=_GRID,
             color="#71717a",
-            title="Centros por 10k Hab",
+            title="Establecimientos cada 10.000 habitantes",
             zeroline=True,
-            zerolinecolor="#27272a",
+            zerolinecolor=_GRID,
         ),
         yaxis=dict(showgrid=False, color="#a1a1aa"),
         showlegend=False,
+    )
+
+    # Línea de referencia: el promedio de toda la provincia.
+    provincial = len(df_centers) / sum(population_data.values()) * 10000
+    fig.add_vline(
+        x=provincial, line_dash="dot", line_color="#a1a1aa", line_width=1,
+        annotation_text=f"Promedio provincial: {fmt(provincial)}",
+        annotation_position="bottom right",
+        annotation_font_color="#a1a1aa",
     )
     return fig
