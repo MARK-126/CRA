@@ -10,11 +10,8 @@ def crear_mapa(establecimientos, departamentos, resumen, colorear_por=None, radi
     colorear_por: columna de `resumen` para colorear los departamentos, o None.
     radio_km:     si es mayor a 0, dibuja un círculo de ese radio en cada establecimiento.
     """
-    # Mapa base gris claro de Esri: gratis y sin clave. Sobre fondo claro se
-    # lee bien la leyenda de colores que agrega folium.Choropleth.
     mapa = folium.Map(location=[-34.6, -68.5], zoom_start=7, tiles="Esri.WorldGrayCanvas")
 
-    # Para comparar colores hacen falta al menos dos departamentos.
     if colorear_por and len(resumen) >= 2:
         coropletico = folium.Choropleth(
             geo_data=departamentos,
@@ -57,7 +54,7 @@ def crear_mapa(establecimientos, departamentos, resumen, colorear_por=None, radi
         if radio_km > 0:
             folium.Circle(
                 location=[fila["latitud"], fila["longitud"]],
-                radius=radio_km * 1000,  # folium usa metros
+                radius=radio_km * 1000,
                 color="#6366f1",
                 weight=0,
                 fill=True,

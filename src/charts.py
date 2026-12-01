@@ -3,7 +3,6 @@ import plotly.express as px
 from src.formatting import fmt
 from src.sectors import COLORES_GESTION
 
-# Sin la barra de herramientas de Plotly: en una presentación distrae.
 PLOTLY_CONFIG = {"displayModeBar": False}
 
 
@@ -14,9 +13,9 @@ def aplicar_estilo(fig, alto):
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font_color="#a1a1aa",
-        separators=",.",  # coma decimal y punto de miles, como en español
+        separators=",.",
         margin=dict(l=10, r=10, t=50, b=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02),  # leyenda arriba del gráfico
+        legend=dict(orientation="h", yanchor="bottom", y=1.02),
     )
     return fig
 
@@ -34,7 +33,7 @@ def grafico_por_departamento(establecimientos):
         color_discrete_map=COLORES_GESTION,
         labels={"cantidad": "Establecimientos", "departamento": "", "gestion": "Gestión"},
     )
-    fig.update_yaxes(categoryorder="total ascending")  # el más grande arriba
+    fig.update_yaxes(categoryorder="total ascending")
     return aplicar_estilo(fig, 520)
 
 
@@ -50,7 +49,6 @@ def grafico_gestion(establecimientos):
         color_discrete_map=COLORES_GESTION,
         hole=0.55,
     )
-    # Etiquetas afuera de la dona: se leen bien sobre el fondo oscuro.
     fig.update_traces(textposition="outside", textinfo="percent+label")
     fig.update_layout(showlegend=False)
     return aplicar_estilo(fig, 400)
@@ -76,7 +74,6 @@ def grafico_financiamiento(establecimientos):
     )
     fig.update_yaxes(categoryorder="total ascending")
     aplicar_estilo(fig, 520)
-    # Sin leyenda: el gráfico es angosto y los colores se explican en el subtítulo.
     fig.update_layout(showlegend=False)
     return fig
 
