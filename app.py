@@ -2,7 +2,7 @@ import streamlit as st
 from streamlit_folium import st_folium
 
 from src.analysis import compute_diagnosis, coverage_percent, coverage_polygon, department_stats
-from src.data_loader import load_departments, load_health_centers, POPULATION_DATA
+from src.data_loader import DATA_SOURCES, load_departments, load_health_centers, POPULATION_DATA
 from src.formatting import enumerar, fmt, fmt_int
 from src.map_builder import CHOROPLETH_METRICS, build_map
 from src.sectors import GESTIONES, PRIVATE, PUBLIC, SECTOR_COLORS, gestion
@@ -41,6 +41,23 @@ st.markdown("""
         font-size: 0.85rem !important;
         color: #a1a1aa !important;
         font-weight: 500 !important;
+    }
+
+    /* Chips de fuentes en la portada: son enlaces a la página de cada dato. */
+    a.source-chip {
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        color: #a1a1aa !important;
+        text-decoration: none !important;
+        padding: 3px 11px;
+        border-radius: 20px;
+        font-size: 0.78rem;
+        transition: border-color 0.15s, color 0.15s;
+    }
+    a.source-chip:hover,
+    a.source-chip:focus-visible {
+        border-color: #6366f1;
+        color: #fafafa !important;
     }
 
     hr { margin: 1.5rem 0 !important; }
@@ -224,11 +241,10 @@ if page == "Inicio":
             SECTOR_COLORS[PRIVATE],
         )
 
-        sources = ["REFES", "GeoRef", "INDEC · Censo 2022", "Datos Abiertos Argentina"]
         chips = "".join(
-            f'<span style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); '
-            f'color:#a1a1aa; padding:3px 11px; border-radius:20px; font-size:0.78rem;">{s}</span>'
-            for s in sources
+            f'<a class="source-chip" href="{url}" target="_blank" rel="noopener noreferrer" '
+            f'title="Abrir {name} en una pestaña nueva">{name} ↗</a>'
+            for name, url in DATA_SOURCES.items()
         )
         st.markdown(
             f'<div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center; margin-top:0.6rem;">'

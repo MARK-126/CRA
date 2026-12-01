@@ -113,5 +113,5 @@ Se requiere Python 3.10 o superior instalado en el sistema.
 ## 📊 Origen de los Datos (Fuentes Oficiales)
 
 - **Límites Político-Administrativos de Mendoza (Departamentos):** [API de Georef - Argentina.gob.ar](https://apis.datos.gob.ar/georef/api/v2.0/departamentos.geojson?provincia=Mendoza).
-- **Establecimientos de Salud (REFES):** [Ministerio de Salud de la Nación - Datos Abiertos](https://datos.salud.gob.ar/dataset/establecimientos-de-salud).
+- **Establecimientos de Salud (REFES):** [Ministerio de Salud de la Nación - Datos Abiertos](https://datos.salud.gob.ar/dataset/336cf4d9-447a-44c4-8e34-0ba1fc293d55).
 - **Población por Departamento:** Datos definitivos del **Censo Nacional de Población, Hogares y Viviendas 2022 (INDEC)**.

@@ -15,7 +15,6 @@ PRIVATE = "Privada"
 GESTIONES = [PUBLIC, PRIVATE]
 
 SECTOR_COLORS = {PUBLIC: "#6366f1", PRIVATE: "#f59e0b"}
-# Texto legible sobre cada color de relleno (contraste ≥ 4,5:1).
 SECTOR_TEXT_COLORS = {PUBLIC: "#ffffff", PRIVATE: "#18181b"}
 
 

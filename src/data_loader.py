@@ -32,6 +32,14 @@ POPULATION_DATA = {
 
 _DEPT_NAMES = {name.upper(): name for name in POPULATION_DATA}
 
+# Páginas donde se publica cada fuente, para citarlas en la app.
+DATA_SOURCES = {
+    "REFES": "https://datos.salud.gob.ar/dataset/336cf4d9-447a-44c4-8e34-0ba1fc293d55",
+    "GeoRef": "https://datosgobar.github.io/georef-ar-api/",
+    "INDEC · Censo 2022": "https://censo.gob.ar/index.php/datos_definitivos_mendoza/",
+    "Datos Abiertos Argentina": "https://datos.gob.ar/",
+}
+
 def get_data_dir():
     """Devuelve la ruta al directorio de datos."""
     
